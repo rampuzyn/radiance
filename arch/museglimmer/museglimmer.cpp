@@ -1381,14 +1381,24 @@ static void trunk_overlap(RadCtx* c, const Model& m, const RadBatch* batch, int6
         const int32_t* slot  = kvb ? kvb->slot_mapping : nullptr;
         const int32_t* table = kvb ? kvb->block_table  : nullptr;
         const int32_t* used  = kvb ? kvb->seqused      : nullptr;
-        RAD_ISSUE_N(c, y.op_qn, T * m.g.n_head, brows(m.b_q, T), RAD_NONE, brows(m.b_q, T));
-        RAD_ISSUE_N(c, y.op_kn, T * m.g.n_head_kv, brows(m.b_k, T), RAD_NONE, brows(m.b_k, T));
-        if (y.rope) {
-            RAD_ISSUE(c, y.op_rq, brows(m.b_q, T), rope_posmc(m.g, batch, T));
-            RAD_ISSUE(c, y.op_rk, brows(m.b_k, T), rope_posmc(m.g, batch, T));
+        if (y.op_qkv_store) {
+            /* The fused op owns norm, rope and the kv store; the separate handles stay
+             * RAD_NULL_HANDLE in this mode and must not be issued. */
+            RAD_ISSUE(c, y.op_qkv_store,
+                      brows(m.b_q, T), brows(m.b_k, T), brows(m.b_v, T),
+                      y.rope ? rope_posmc(m.g, batch, T) : RAD_NONE,
+                      RAD_NONE, RAD_NONE,
+                      praw(slot, RAD_I32, T), kv_cache(kg, (int)li));
+        } else {
+            RAD_ISSUE_N(c, y.op_qn, T * m.g.n_head, brows(m.b_q, T), RAD_NONE, brows(m.b_q, T));
+            RAD_ISSUE_N(c, y.op_kn, T * m.g.n_head_kv, brows(m.b_k, T), RAD_NONE, brows(m.b_k, T));
+            if (y.rope) {
+                RAD_ISSUE(c, y.op_rq, brows(m.b_q, T), rope_posmc(m.g, batch, T));
+                RAD_ISSUE(c, y.op_rk, brows(m.b_k, T), rope_posmc(m.g, batch, T));
+            }
+            RAD_ISSUE(c, y.op_kv, brows(m.b_k, T), brows(m.b_v, T), praw(slot, RAD_I32, T),
+                      kv_cache(kg, (int)li));
         }
-        RAD_ISSUE(c, y.op_kv, brows(m.b_k, T), brows(m.b_v, T), praw(slot, RAD_I32, T),
-                  kv_cache(kg, (int)li));
         RAD_ISSUE_N(c, y.op_attn, batch->max_q_len,
                     brows(m.b_q, T), kv_cache(kg, (int)li),
                     praw2(table, RAD_I32, batch->n_seq, kvb ? kvb->block_table_pitch : 0),
@@ -1410,17 +1420,26 @@ static void trunk_overlap(RadCtx* c, const Model& m, const RadBatch* batch, int6
         const int32_t* slot  = kvb ? kvb->slot_mapping : nullptr;
         const int32_t* table = kvb ? kvb->block_table  : nullptr;
         const int64_t qd = m.g.q_dim(), kvd = m.g.kv_dim();
-        RAD_ISSUE_N(c, y.op_qn, n * m.g.n_head, brow_slice(m.b_q, r0, n, qd), RAD_NONE,
-                    brow_slice(m.b_q, r0, n, qd));
-        RAD_ISSUE_N(c, y.op_kn, n * m.g.n_head_kv, brow_slice(m.b_k, r0, n, kvd), RAD_NONE,
-                    brow_slice(m.b_k, r0, n, kvd));
-        if (y.rope) {
-            const RadOperand pos = praw(batch->positions + r0, RAD_I32, n);
-            RAD_ISSUE(c, y.op_rq, brow_slice(m.b_q, r0, n, qd), pos);
-            RAD_ISSUE(c, y.op_rk, brow_slice(m.b_k, r0, n, kvd), pos);
+        if (y.op_qkv_store) {
+            RAD_ISSUE(c, y.op_qkv_store,
+                      brow_slice(m.b_q, r0, n, qd), brow_slice(m.b_k, r0, n, kvd),
+                      brow_slice(m.b_v, r0, n, kvd),
+                      y.rope ? praw(batch->positions + r0, RAD_I32, n) : RAD_NONE,
+                      RAD_NONE, RAD_NONE,
+                      praw(slot ? slot + r0 : nullptr, RAD_I32, n), kv_cache(kg, (int)li));
+        } else {
+            RAD_ISSUE_N(c, y.op_qn, n * m.g.n_head, brow_slice(m.b_q, r0, n, qd), RAD_NONE,
+                        brow_slice(m.b_q, r0, n, qd));
+            RAD_ISSUE_N(c, y.op_kn, n * m.g.n_head_kv, brow_slice(m.b_k, r0, n, kvd), RAD_NONE,
+                        brow_slice(m.b_k, r0, n, kvd));
+            if (y.rope) {
+                const RadOperand pos = praw(batch->positions + r0, RAD_I32, n);
+                RAD_ISSUE(c, y.op_rq, brow_slice(m.b_q, r0, n, qd), pos);
+                RAD_ISSUE(c, y.op_rk, brow_slice(m.b_k, r0, n, kvd), pos);
+            }
+            RAD_ISSUE(c, y.op_kv, brow_slice(m.b_k, r0, n, kvd), brow_slice(m.b_v, r0, n, kvd),
+                      praw(slot ? slot + r0 : nullptr, RAD_I32, n), kv_cache(kg, (int)li));
         }
-        RAD_ISSUE(c, y.op_kv, brow_slice(m.b_k, r0, n, kvd), brow_slice(m.b_v, r0, n, kvd),
-                  praw(slot ? slot + r0 : nullptr, RAD_I32, n), kv_cache(kg, (int)li));
         const RadOperand used = a_slice ? brows(m.trim_kv(kg), 1)
                                         : praw(kvb ? kvb->seqused : nullptr, RAD_I32, 1);
         RAD_ISSUE_N(c, y.op_attn, n,

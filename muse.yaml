@@ -1,0 +1,31 @@
+server:
+  host: 127.0.0.1
+  port: 8000
+
+memory:
+  gpu-headroom-mib: 512
+  queue-reserve: 7
+
+scheduler:
+  load-timeout: 600s
+  warm-up: false
+
+models:
+  Muse-Glimmer-1.5-30B-Unbound:
+    model: /mnt/SSD/Downloads/AI/Muse-Glimmer-1.5-30B-Unbound-IQ4R-dh2-i8head.rad
+    tp: 2
+    tp-wire: exact
+    p2p: auto
+    max-model-len: 192000
+    max-num-seqs: 1
+    max-num-batched-tokens: 2048
+    kv-cache-dtype: i8
+    num-speculative-tokens: 7
+    draft-window: adaptive
+    draft-coupling: "on"
+    checkpoint-draft-window: true
+    prefix-resume: nearest
+    mm-max-patches: 16384
+    temp: 1.0
+    top-p: 0.95
+    top-k: 64
